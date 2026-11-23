@@ -22,6 +22,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -32,6 +33,7 @@ import yaml
 
 from . import data, runner, runtime
 from .data import DataError, sha256_bytes, sha256_file, write_json
+from .run_store import check_hold, held
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -560,6 +562,7 @@ class State:
 
 def verify_copies(state: State, status: dict[str, Any]) -> tuple[bytes, bytes]:
     """§13.3: the stored copies match ``status.json`` and each other."""
+    check_hold(state.directory, "runner state")  # A held plan is never consumed.
     try:
         plan_bytes = state.plan_path.read_bytes()
         authorization_bytes = state.authorization_path.read_bytes()
@@ -807,7 +810,8 @@ class Worker:
             raise _Stopped(error.code, str(error)) from error
 
     # Steps
-    def _command(self, number: int, arguments: list[str], downloads: bool = False) -> None:
+    def _command(self, number: int, arguments: list[str], downloads: bool = False,
+                 vetted: Path | None = None) -> None:
         """Run one ``slm-eval`` command child; only downloading steps keep HF credentials.
 
         Exits 2, 3 and 4 stop the plan, and so does any other positive exit, whose cause
@@ -818,9 +822,16 @@ class Worker:
         """
         command = [sys.executable, "-m", "slm_math_evaluation.cli", *arguments]
         environment = None if downloads else runtime.credential_free_environment()
-        with self.state.runner_log.open("ab") as log:
-            process = self.deps.popen(command, cwd=REPO, stdin=subprocess.DEVNULL, stdout=log,
-                                      stderr=log, start_new_session=True, env=environment)
+        drain = None
+        if vetted is None:
+            with self.state.runner_log.open("ab") as log:
+                process = self.deps.popen(command, cwd=REPO, stdin=subprocess.DEVNULL, stdout=log,
+                                          stderr=log, start_new_session=True, env=environment)
+        else:
+            process = self.deps.popen(command, cwd=REPO, stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                      start_new_session=True, env=environment)
+            drain = _Drain(getattr(process, "stdout", None))
         self.record_process("step", process.pid, ["slm_math_evaluation.cli", arguments[0]])
         slept = False
         try:
@@ -834,6 +845,13 @@ class Worker:
             if process.poll() is None:
                 self._stop_child(process)
             self.record_process("step", None)
+            if drain is not None:
+                # Whatever ended the child (exit, pause, interruption), the parent keeps
+                # only its own fixed summary, the dropped counts and the exit status.
+                lines = diagnostic_summary(drain.collect(), vetted, process.returncode)
+                with self.state.runner_log.open("ab") as log:
+                    log.write("".join(f"[{arguments[0]}] {line}\n"
+                                      for line in lines).encode("ascii"))
         slept = self.observe_clock(number) > 0 or slept  # A gap just before the exit.
         code = process.returncode
         if code == 0:
@@ -867,8 +885,13 @@ class Worker:
         self._command(number, ["model", "sanity", "--spec", step["spec"]], downloads=True)
 
     def _step_verify(self, number: int, step: dict[str, Any]) -> None:
-        self._command(number, ["verify-runtime", "--protocol", step["protocol"]])
-        self._command(number, ["verify-artifact", "--protocol", step["protocol"]])
+        # The child owns its key and checks its own record; the retained runner.log
+        # gets only the parent's fixed summary of it, never child text.
+        directory = data.runs_root() / "_verification" / step["protocol_sha256"]
+        for command, name in (("verify-runtime", "runtime-verification.json"),
+                              ("verify-artifact", "artifact-verification.json")):
+            self._command(number, [command, "--protocol", step["protocol"]],
+                          vetted=directory / name)
 
     def _step_report(self, number: int, step: dict[str, Any]) -> None:
         run_id = self.state.status().get("step_runs", {}).get(str(step["of_step"]))
@@ -897,6 +920,7 @@ class Worker:
                              step["seed_base"], control=control, subset_path=subset_path)
                 return
             directory = data.runs_root() / run_id
+            check_hold(directory, "run")  # Held evidence is never resumed or reused.
             metadata = data.read_json(directory / "run.json")
             expected = {"protocol_sha256": step["protocol_sha256"],
                         "manifest_sha256": step["manifest_sha256"], "tier": step["tier"],
@@ -926,6 +950,66 @@ class Worker:
             raise _Stopped(error.code, str(error)) from error
         except DataError as error:
             raise _Stopped(error.code, str(error)) from error
+
+
+DIAGNOSTIC_CHUNK = 4096
+
+
+class _Drain:
+    """Drain a child's merged output so it never blocks, keeping only counts.
+
+    Each chunk is counted and discarded at once: no child byte is kept in
+    memory beyond the one chunk being read, written to disk or logged, so
+    the capture is bounded whatever the child prints.
+    """
+
+    def __init__(self, stream: Any) -> None:
+        self.stream, self.bytes, self.lines, self._partial = stream, 0, 0, False
+        self.thread = None
+        if stream is not None:
+            self.thread = threading.Thread(target=self._read, name="slm-eval-diagnostics",
+                                           daemon=True)
+            self.thread.start()
+
+    def _read(self) -> None:
+        try:
+            while chunk := self.stream.read(DIAGNOSTIC_CHUNK):
+                self.bytes += len(chunk)
+                self.lines += chunk.count(b"\n")
+                self._partial = not chunk.endswith(b"\n")
+                del chunk
+        except (OSError, ValueError):
+            pass
+
+    def collect(self) -> dict[str, Any]:
+        finished = True
+        if self.thread is not None:
+            self.thread.join(10)
+            finished = not self.thread.is_alive()
+        if self.stream is not None:
+            try:
+                self.stream.close()
+            except (OSError, ValueError):
+                pass
+        return {"bytes": self.bytes, "lines": self.lines + (1 if self._partial else 0),
+                "finished": finished}
+
+
+def diagnostic_summary(counts: dict[str, Any], record: Path, code: int | None) -> list[str]:
+    """The fixed, parent-generated lines kept for a verify child: no child text.
+
+    The record location is derived by the parent from the plan step, never
+    parsed from the child; whether it exists is a metadata check, not a read.
+    """
+    location = "_verification/" + record.parent.name + "/" + record.name
+    try:
+        present = stat.S_ISREG(os.lstat(record).st_mode)
+    except OSError:
+        present = False
+    drained = (f"child output dropped: {counts['bytes']} bytes in {counts['lines']} lines"
+               + ("" if counts["finished"] else " (capture still open at collection)"))
+    return [f"record {location} {'present' if present else 'absent'}", drained,
+            "exit not observed" if code is None else f"exit {code}"]
 
 
 def _discard_partial_item(directory: Path) -> dict[str, Any] | None:
@@ -992,13 +1076,20 @@ class PlanControl:
                                    [str(session.server), f"--port {session.port}"])
 
     def server_stopped(self, session: Any) -> None:
+        # The run checks server.log with the rest of its outputs before the key goes.
         self.worker.record_process("server", None)
-        if not session.key or not self.server_log.is_file():
-            return
-        content = self.server_log.read_bytes()
-        if session.key.encode("utf-8") in content:
-            _write_bytes(self.server_log, content.replace(session.key.encode("utf-8"), b"[redacted]"))
-            raise runtime.RuntimeErrorWithCode("runtime key appeared in server.log; redacted", 4)
+
+    def owned_outputs(self) -> tuple[list[Path], list[Path], set[Path]]:
+        """Runner-state files of this plan: required, optional, and mutable logs.
+
+        Only ``server.log`` and ``runner.log`` are redacted on a match. The stored
+        plan, authorization and attempt chain (§13.3) and the other state files
+        keep their bytes; an affected state directory is held instead.
+        """
+        state = self.worker.state
+        required = [state.status_path, state.plan_path, state.authorization_path, state.log_path]
+        optional = [state.server_log, state.runner_log, state.processes_path, state.control_path]
+        return required, optional, {state.server_log, state.runner_log}
 
     def event(self, kind: str, detail: dict[str, Any], write: bool = True) -> None:
         self.metadata["events"].append({"type": kind, "at_utc": self.clock.utc(),
@@ -1324,6 +1415,7 @@ def status_report() -> dict[str, Any]:
         chain_valid = True
     except DataError:
         chain_valid = False
+    hold = held(state.directory)
     recent = []
     for line in lines[-RECENT_EVENTS:]:
         try:
@@ -1334,6 +1426,7 @@ def status_report() -> dict[str, Any]:
     return {**status, "attempt_log_head_sha256": _line_sha(lines[-1]) if lines else ZERO,
             "attempt_log_lines": len(lines), "attempt_log_chain_valid": chain_valid,
             "attempt_log_torn_tail_bytes": len(torn), "worker_running": state.worker_alive(),
+            "evidence_hold": hold,
             "recent_events": recent}
 
 

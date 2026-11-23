@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,54 @@ from typing import Any
 import yaml
 
 from .data import DataError, read_json, runs_root, sha256_bytes
+
+
+# An explicit evidence hold (R-02). A key check that ends in a match or is
+# incomplete places it on the directories whose evidence it could not clear.
+# The held bytes stay intact; every evidence reader below refuses them with
+# the security exit 4 until the maintainer disposes of the hold.
+HOLD_FILE = "evidence-hold.json"
+
+
+def place_hold(directory: Path, hold: dict[str, Any]) -> None:
+    """Add one hold entry; it names only outcomes and safe locations."""
+    path = directory / HOLD_FILE
+    try:
+        document = json.loads(path.read_bytes())
+        holds = document["holds"] if isinstance(document, dict) else []
+        if not isinstance(holds, list):
+            holds = []
+    except (OSError, ValueError, KeyError):
+        holds = []
+    holds.append(hold)
+    directory.mkdir(parents=True, exist_ok=True)
+    temporary = directory / f".{HOLD_FILE}.partial"
+    with temporary.open("wb") as stream:
+        stream.write(json.dumps({"hold_version": "1", "holds": holds}, indent=2,
+                                sort_keys=True).encode("ascii") + b"\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.replace(path)
+
+
+def held(directory: Path) -> list[str] | None:
+    """The outcomes holding a directory; any hold file, readable or not, holds it."""
+    path = directory / HOLD_FILE
+    if not path.exists() and not path.is_symlink():
+        return None
+    try:
+        holds = json.loads(path.read_bytes())["holds"]
+        outcomes = sorted({str(entry.get("outcome")) for entry in holds})
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        outcomes = ["unreadable hold"]
+    return outcomes or ["unknown"]
+
+
+def check_hold(directory: Path, what: str) -> None:
+    outcomes = held(directory)
+    if outcomes is not None:
+        raise DataError(f"{what} is under an evidence hold after a runtime key check "
+                        f"({', '.join(outcomes)}); maintainer disposition required", 4)
 
 
 @dataclass(frozen=True)
@@ -29,6 +78,7 @@ def load_run(run_id: str) -> StoredRun:
     directory = runs_root() / run_id
     if not directory.is_dir():
         raise DataError(f"run missing: {run_id}", 3)
+    check_hold(directory, "run")
     metadata = read_json(directory / "run.json")
     if not isinstance(metadata, dict) or metadata.get("run_id") != run_id:
         raise DataError("run identity mismatch", 2)

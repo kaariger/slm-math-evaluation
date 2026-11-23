@@ -31,6 +31,11 @@ PROVENANCE_LABELS = {"source-known-paper", "source-known-blog", "vendor-filled",
                      "vendor-template", "inferred", "local-choice"}
 # A killed server's dropped connection can be seen before its exit can be observed.
 CRASH_EXIT_WAIT_S = 5.0
+# Files a run writes into its own directory (§6.1). The key check covers those present.
+VERIFICATION_CONTEXTS = {"runtime-verification.json": "verify-runtime",
+                         "artifact-verification.json": "verify-artifact"}
+RUN_OUTPUTS = ("protocol.yaml", "manifest.json", "subset.json", "runtime-verification.json",
+               "artifact-verification.json", "run.json", "items.jsonl")
 
 
 def _utc() -> str:
@@ -38,23 +43,36 @@ def _utc() -> str:
 
 
 def _verification_copies(protocol_sha: str, protocol: dict[str, Any]) -> dict[str, bytes]:
+    """The verification records a new run admits, as the exact bytes that were checked.
+
+    Holds come first; then each record is read once and those same bytes are
+    bound to their receipt, checked for identity and returned for the copy.
+    Legacy records (runtime.LEGACY_VERIFICATION_VERSION) keep their original
+    rules except for converted targets, which need exact bound receipts.
+    """
     directory = data.runs_root() / "_verification" / protocol_sha
+    legacy_allowed = not runtime.conversion_record_required(protocol)
     copies = {}
-    for name in ("runtime-verification.json", "artifact-verification.json"):
-        path = directory / name
-        copies[name] = _verified_record(path, name, protocol_sha, protocol)
+    for name, context in VERIFICATION_CONTEXTS.items():
+        content = runtime.admitted_verification_bytes(directory, name, context,
+                                                      legacy_allowed=legacy_allowed)
+        copies[name] = _verified_record(directory / name, name, protocol_sha, protocol, content)
     return copies
 
 
 def _verified_record(path: Path, name: str, protocol_sha: str,
-                     protocol: dict[str, Any]) -> bytes:
-    if not path.is_file():
-        raise DataError(f"verification record missing: {path}", 3)
-    content = path.read_bytes()
+                     protocol: dict[str, Any], content: bytes | None = None) -> bytes:
+    """Identity and status of one record; ``content`` is bytes already read and bound."""
+    if content is None:
+        if not path.is_file():
+            raise DataError(f"verification record missing: {path}", 3)
+        content = path.read_bytes()
     try:
         record = json.loads(content)
     except json.JSONDecodeError as error:
         raise DataError(f"invalid verification record: {path}", 2) from error
+    if not isinstance(record, dict):
+        raise DataError(f"verification record identity/status mismatch: {path}", 2)
     if (record.get("protocol_sha256") != protocol_sha
             or record.get("model_artifact_sha256") != protocol["model"]["artifact"]["sha256"]
             or record.get("runtime_build") != protocol["runtime"]["build"]
@@ -559,13 +577,44 @@ def _generate(directory: Path, metadata: dict[str, Any], protocol: dict[str, Any
         "regular_files_checked": len(runtime.REGULAR_SHA256),
         "symlinks_checked": len(runtime.SYMLINK_TARGETS),
     }
-    if runtime.sha256_file(model) != protocol["model"]["artifact"]["sha256"]:
+    artifact_sha = runtime.sha256_file(model)
+    if artifact_sha != protocol["model"]["artifact"]["sha256"]:
         raise DataError("model artifact SHA-256 mismatch", 2)
     if new_protocol:
-        runtime.verify_chat_template(protocol, model)
+        template_sha = runtime.verify_chat_template(protocol, model)
+        # The shared admission check with verify-artifact, before any runtime child.
+        try:
+            runtime.verify_conversion_record(protocol, model, artifact_sha, template_sha)
+        except runtime.RuntimeErrorWithCode as error:
+            raise DataError(str(error), error.code) from error
     _check_runtime_version(server_path)
     session = _Server(server_path, model, protocol,
                       control.server_log if control is not None else None)
+    # The run-owned outputs this attempt's keys must be checked against: the files
+    # this run has written to its directory, plus the plan runner's state, if any.
+    owned = [directory / name for name in RUN_OUTPUTS if (directory / name).is_file()]
+    # An attempt that ended abruptly took its key with it; record only the gap.
+    runtime.record_uncovered_attempts(directory, metadata["attempts"])
+    key_state: dict[str, Any] = {"instance": 0, "failure": None}
+
+    def check_key(final: bool) -> None:
+        """Exact-byte check of run-owned outputs while this server's key is held."""
+        key_state["instance"] += 1
+        required, optional, logs = list(owned), [], set()
+        if control is not None:
+            state_required, state_optional, logs = control.owned_outputs()
+            required += state_required
+            optional += state_optional
+        open_scopes = (["server process still holds its log"]
+                       if session.log_path is not None and session.alive() else [])
+        entry = runtime.key_check(session.key, data.runs_root(), directory, required, optional,
+                                  logs=logs, open_scopes=open_scopes,
+                                  context="plan-run" if control is not None else "run",
+                                  attempt=attempt["n"], instance=key_state["instance"],
+                                  final=final, attempt_status=attempt["status"])
+        if entry["outcome"] != "clean":
+            key_state["failure"] = runtime.key_check_failure(entry)
+            raise key_state["failure"]
     session.prepare()
     attempt = {"n": len(metadata["attempts"]) + 1, "started": _utc(), "ended": None,
                "status": "interrupted", "resumed_from": metadata["attempts"][-1]["n"] if metadata["attempts"] else None}
@@ -618,6 +667,7 @@ def _generate(directory: Path, metadata: dict[str, Any], protocol: dict[str, Any
             session.stop()
             if control is not None:
                 control.server_stopped(session)
+            check_key(final=False)  # Before the key is rotated.
             session.prepare()
             session.launch()
             if control is not None:
@@ -821,4 +871,17 @@ def _generate(directory: Path, metadata: dict[str, Any], protocol: dict[str, Any
             control.server_stopped(session)
         runtime.restore_cleanup_signals(previous_signals)
         attempt["ended"] = _utc()
-        write_json(directory / "run.json", metadata)
+        final_failure = None
+        if key_state["failure"] is None:
+            write_json(directory / "run.json", metadata)
+            try:
+                check_key(final=True)  # After the last write, before the key is discarded.
+            except runtime.RuntimeErrorWithCode as error:
+                final_failure = error
+        if key_state["failure"] is not None:
+            # The attempt keeps its own status; the run stops, held, for the maintainer.
+            metadata["status"] = "stopped"
+            write_json(directory / "run.json", metadata)
+        session.key, session.environment = "", {}
+        if final_failure is not None:
+            raise final_failure
