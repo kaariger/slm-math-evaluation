@@ -47,6 +47,12 @@ same pinned converter as [0002](0002-phi-4-reasoning-target.md):
 - conversion lock `068e45ec…`;
 - a BF16 intermediate and no calibration.
 
+> **Amendment (2026-12-10, pending the Human's approval at candidate review):**
+> the conversion lock is now `00057feaf013c60d995e0155ebe5081829f57e4edd31feabacd33b27cc489d60`
+> (transformers `4.57.6` → `5.0.0`), as in the
+> [0002 amendment](0002-phi-4-reasoning-target.md). Under 4.57.6 the pinned
+> script can't read the Gemma 4 12B tokenizer configuration.
+
 The protocol must carry the conversion record's SHA-256 (§4, §12.5). The two
 Phi conversions are separate artifacts, and each needs its own record and
 verification.

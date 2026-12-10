@@ -19,7 +19,7 @@ conversion:
   tool:
     release: b10412
     script_sha256: e38975e1c68d98ac1664dfd530616eb35c72294382a4dd873d4746b23f27779f
-    python_lock_sha256: 068e45ece468b5166f84d297791b0596b97be24710a3e26326aba9b76ed6a103
+    python_lock_sha256: 00057feaf013c60d995e0155ebe5081829f57e4edd31feabacd33b27cc489d60
   intermediate: bf16
   quantization: Q4_K_M
   calibration: none

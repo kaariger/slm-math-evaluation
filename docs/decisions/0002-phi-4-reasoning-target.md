@@ -42,6 +42,13 @@ pinned converter (§12):
 - the separate conversion lock `068e45ece468b5166f84d297791b0596b97be24710a3e26326aba9b76ed6a103`;
 - a BF16 intermediate and no calibration data.
 
+> **Amendment (2026-12-10, pending the Human's approval at candidate review):**
+> the conversion lock is now `00057feaf013c60d995e0155ebe5081829f57e4edd31feabacd33b27cc489d60`
+> (transformers `4.57.6` → `5.0.0`). Under 4.57.6 the pinned script can't read
+> the Gemma 4 12B tokenizer configuration. The Phi-4-reasoning `--vocab-only`
+> output is byte-identical under both locks. See the
+> [spec source evidence](../model-spec-source-evidence.md#converter-and-template-declarations).
+
 The pinned source registers `Phi3ForCausalLM` for conversion
 ([`conversion/__init__.py`](https://github.com/ggml-org/llama.cpp/blob/0d0bfcd4fd8828e3e7906b6fc4561725b534511e/conversion/__init__.py)).
 Q4_K_M is an intentional quantized representation and is never reported as

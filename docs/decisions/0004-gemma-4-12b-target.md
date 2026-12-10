@@ -37,6 +37,14 @@ Q4_K_M locally with the pinned converter (§12, `text_only: true`):
 - the conversion lock `068e45ece468b5166f84d297791b0596b97be24710a3e26326aba9b76ed6a103`;
 - a BF16 intermediate and no calibration.
 
+> **Amendment (2026-12-10, pending the Human's approval at candidate review):**
+> the conversion lock is now `00057feaf013c60d995e0155ebe5081829f57e4edd31feabacd33b27cc489d60`
+> (transformers `4.57.6` → `5.0.0`). The checkpoint's `tokenizer_config.json`
+> gives `extra_special_tokens` as a list. Under 4.57.6 the pinned script stops
+> in `Gemma4Model.set_vocab` on that list, but under 5.0.0 it converts this
+> source. See the
+> [spec source evidence](../model-spec-source-evidence.md#converter-and-template-declarations).
+
 The pinned source registers a `Gemma4UnifiedForConditionalGeneration` text
 conversion class
 ([`conversion/__init__.py`](https://github.com/ggml-org/llama.cpp/blob/0d0bfcd4fd8828e3e7906b6fc4561725b534511e/conversion/__init__.py)).

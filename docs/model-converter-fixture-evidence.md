@@ -13,6 +13,11 @@ SHA-256 was `ce8b09b263886ffcf011b632a2e62d04136f8cfdcd7f7f417d77e962d0dcc977`;
 `convert_hf_to_gguf.py` was `e38975e1c68d98ac1664dfd530616eb35c72294382a4dd873d4746b23f27779f`.
 The [separate conversion Python lock](../tooling/conversion/poetry.lock) was
 `068e45ece468b5166f84d297791b0596b97be24710a3e26326aba9b76ed6a103`.
+(Note, 2026-12-10: the lock has since changed to
+`00057feaf013c60d995e0155ebe5081829f57e4edd31feabacd33b27cc489d60`, which
+also changes the fixture spec SHA-256. See the
+[spec source evidence](model-spec-source-evidence.md#converter-and-template-declarations).
+This page records the fixture conversion as it ran at the time.)
 Preflight checks every applicable installed package version against that lock.
 The pinned source registers the Phi targets' `Phi3ForCausalLM` and Gemma 4
 12B's `Gemma4UnifiedForConditionalGeneration` text conversion classes in

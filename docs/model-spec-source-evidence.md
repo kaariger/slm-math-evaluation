@@ -75,10 +75,23 @@ All three specs use the converter pins from the
 `0d0bfcd4fd8828e3e7906b6fc4561725b534511e`, `convert_hf_to_gguf.py`
 `e38975e1c68d98ac1664dfd530616eb35c72294382a4dd873d4746b23f27779f`, and the
 [conversion lock](../tooling/conversion/poetry.lock)
-`068e45ece468b5166f84d297791b0596b97be24710a3e26326aba9b76ed6a103`. Each
+`00057feaf013c60d995e0155ebe5081829f57e4edd31feabacd33b27cc489d60`. Each
 converts to a BF16 intermediate and then Q4_K_M, with no calibration and
 `text_only: true`; for Gemma's multimodal source only the text model is
 converted.
+
+**Lock change, 2026-12-10.** The lock was
+`068e45ece468b5166f84d297791b0596b97be24710a3e26326aba9b76ed6a103`, with
+transformers `4.57.6`. The pinned Gemma checkpoint was saved with transformers
+`5.10.0.dev0`, and its `tokenizer_config.json` gives `extra_special_tokens` as
+a list. Under 4.57.6 the pinned script stops in `Gemma4Model.set_vocab` with
+`AttributeError: 'list' object has no attribute 'keys'`. No 4.x release after
+4.57.6 exists, so the lock now pins transformers `5.0.0`, the lowest release
+that converts the Gemma source. That also moves `huggingface-hub` from
+`0.36.2` to `1.33.0` and adds its new dependencies. All other pins are
+unchanged. With the new lock, the Phi-4-reasoning `--vocab-only` output is
+byte-identical to the old lock's. All four specs now bind the new lock, so
+their SHA-256 values have changed.
 
 | Spec | `architecture` | `inserts_system_message` | `thinking_control` |
 |---|---|---|---|
