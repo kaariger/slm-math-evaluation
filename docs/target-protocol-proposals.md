@@ -201,3 +201,86 @@ at the same revision. No weights or other artifacts were downloaded.
 
 The `tokenizer_config.json` hashes and the Gemma template hash equal those in
 the committed adapter source evidence.
+
+## Values bound in the target protocol files (2026-12-11)
+
+The maintainer approved these values, and four versioned protocol files now
+bind them:
+
+- [`phi-4-reasoning-v1.yaml`](../configs/protocols/phi-4-reasoning-v1.yaml);
+- [`phi-4-reasoning-plus-v1.yaml`](../configs/protocols/phi-4-reasoning-plus-v1.yaml);
+- [`gemma-4-12b-v1.yaml`](../configs/protocols/gemma-4-12b-v1.yaml), thinking
+  on, the study mode;
+- [`gemma-4-12b-thinking-off-v1.yaml`](../configs/protocols/gemma-4-12b-thinking-off-v1.yaml),
+  thinking off, a capability and proof check only, as stated above.
+
+The sections above are unchanged. Every other field keeps the value proposed
+above: the selected study settings, the shared runtime settings, the prompt,
+extraction, scorers and dataset. This section only records the values that
+were open.
+
+| Field | phi-4-reasoning-v1 | phi-4-reasoning-plus-v1 | gemma-4-12b-v1 | gemma-4-12b-thinking-off-v1 |
+|---|---|---|---|---|
+| `model.adapter` | `phi4-reasoning` `1.0.0` | `phi4-reasoning` `1.0.0` | `gemma4` `1.0.0` | `gemma4` `1.0.0` |
+| `reasoning_mode` | `always_on` (`vendor-template`) | `always_on` (`vendor-template`) | `thinking_on` (`local-choice`) | `thinking_off` (`local-choice`) |
+| `model.artifact.sha256` | `789d6ab478788b21e2d2d57fce490bc123091209ffc9fa4d8226e05fe01d3f22` | `a86624d6163ea5a4f448e3934771bf5bcf3dffc1da5f34fc2e117629db734f98` | `da6d971fb723cdc3e7b08dab86040eea84cacbaae7da18b01db618ade42b8872` | same as `gemma-4-12b-v1` |
+| `model.artifact.conversion_record_sha256` | `1a399b0cbf55afdf03f3d2c3e0466b26689f31339fb9613c0d38e871acf5fea3` | `b2fd45332d47a89bc7eea094a230bb9864af2903d507683a29ac0c6f06bb5ae4` | `a290a29e2ecfed78105f48af21c50176521efe18e9d9fe84b0c314b9437e651c` | same as `gemma-4-12b-v1` |
+| `model.chat_template.sha256` | `5a4c7c0b…` (approved pin) | `5a4c7c0b…` (approved pin) | `ae53464b…` (approved pin) | `ae53464b…` (approved pin) |
+| `runtime.context_size` = `sampling.context_length` | `16384` | `16384` | `16384` | `16384` |
+| `resources.max_memory_gb` | `27` | `27` | `14` | `14` |
+| `resources.min_free_memory_gb` | `2` | `2` | `2` | `2` |
+| `resources.stuck_after_awake_s` | `300` | `300` | `300` | `300` |
+
+All of these values are `local-choice`, except the Phi reasoning mode
+(`vendor-template`).
+
+**Provenance.**
+
+- The artifact and conversion-record hashes come from the pinned conversion of
+  each target (§12), from the BF16 source to `Q4_K_M`. Both Gemma protocols
+  bind the same converted file and record. The two modes differ only in
+  `reasoning_mode`.
+- The template pins are the approved source-template pins above. Before use,
+  each converted file's embedded template must still match its pin.
+- The context and resource values come from prompt-length and memory
+  measurements on the evaluation machine, which has 32 GiB of RAM. They were
+  taken with pinned runtime `b10412` at a context of 32,768, then approved by
+  the maintainer.
+
+**Measurement summary.**
+
+- **Context.** The context holds the longest rendered prompt plus the
+  14,000-token output cap.
+  - Phi: the longest rendered dev-tier prompt is 1,490 tokens; the test-tier
+    maximum is 999. 1,490 + 14,000 = 15,490, rounded up to 16,384.
+  - Gemma: the longest rendered dev-tier prompt is 1,345 tokens with thinking
+    on and 1,342 with thinking off; the test-tier maxima are 882 and 879.
+    1,345 + 14,000 = 15,345. The next multiple of 1,024, 15,360, would leave
+    only 15 tokens of margin, so the context is 16,384, the same as Phi.
+- **`max_memory_gb`.** It is 1.5 times the measured peak memory of the server
+  process tree: 17.94 GiB for Phi, giving 27, and 8.99 GiB for Gemma, giving 14.
+  The runner checks it against host RAM.
+- **`min_free_memory_gb`.** The runner waits before each item until free
+  memory reaches this floor. During the runs, free memory bottomed at 3.6 GiB
+  for Phi and 8.8 GiB for Gemma, so a floor of 2 doesn't block a healthy run.
+- **`stuck_after_awake_s`.** The longest expected gap with no progress is the
+  prefill of the longest prompt.
+  - Phi: about 22 s in Low Power Mode, so 1.5 times that is 33 s.
+  - Gemma: the same calculation gives 27 s. Its Low Power Mode rate was
+    estimated from the Phi ratio.
+
+  The bound value is 300 s for all four, so that memory compression or swap
+  stalls aren't taken for a stuck server. A hung server is still caught within
+  5 minutes.
+- **Sustained generation.** Phi generated about 11–12 tokens/s at full power
+  and about 9 in Low Power Mode. Gemma generated about 13.5 tokens/s at full
+  power.
+
+These files authorize no run. Artifact and runtime verification, and the smoke
+and proof runs, still need their own approval.
+
+The open inputs listed above are now settled, except these:
+
+- the Gemma sanity reference's download and proof;
+- the Phi published-figure citation, its mapping and sample-count provenance;
+- the exact proof and tier plan.
