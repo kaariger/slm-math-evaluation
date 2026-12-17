@@ -485,7 +485,8 @@ def sanity(spec_path: Path) -> Path:
                      "converted_perplexity": converted,
                      "reference_perplexity": reference_value, "ratio": ratio,
                      "max_perplexity_ratio": spec["sanity"]["max_perplexity_ratio"],
-                     "smoke_tier_required": True, "status": "passed" if passed else "failed"}
+                     "smoke_tier_required": True, "status": "passed" if passed else "failed",
+                     "passed": passed}
     destination = models / f"{spec['name']}-sanity-record.json"
     data.write_json(destination, sanity_record)
     if not passed:

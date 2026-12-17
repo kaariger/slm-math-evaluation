@@ -44,3 +44,20 @@ Poetry environment. Set `SLM_EVAL_CONVERTER_PYTHON` to its Python executable,
 `SLM_EVAL_SANITY_TEXT` to an external file matching the spec hash. The
 converter uses `SLM_EVAL_SCRATCH` for downloads and intermediates, and
 `SLM_EVAL_CACHE/models` for the final model and records.
+
+## K2 fixture re-conversion and sanity result field (2026-12-12)
+
+After the conversion lock changed, the fixture was re-converted from the same
+verified sources under the committed spec with SHA-256
+`768eef922809dad4aa79608a712a38a48fdd89b8572d16b2f91b2f988d019c67`.
+The conversion record SHA-256 is
+`8a3179625524a1db873be61a9b3e755faf275fb02dfe6bb02aa669a6a18eae7a`.
+The output SHA-256 remains
+`a6da5bd7e3dd3d08d8da8e22449960829cd8d2729833e94420a9734e07fef8ca`.
+The fixture protocol moved to `fixture-1-v2` and names the new conversion
+record. The K1 evidence above, which names the `ef76dbc7…` record, is
+historical and is preserved as written.
+
+Sanity records now carry a JSON boolean `passed` beside `status`. The fields
+always agree. A `true` value pairs with `"passed"` and `false` pairs with
+`"failed"`.

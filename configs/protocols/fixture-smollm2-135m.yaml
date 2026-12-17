@@ -1,5 +1,5 @@
 {
-  "protocol_version": "fixture-1-v1",
+  "protocol_version": "fixture-1-v2",
   "role": "fixture",
   "model": {
     "adapter": {
@@ -10,7 +10,7 @@
       "file": "fixture-1-Q4_K_M.gguf",
       "sha256": "a6da5bd7e3dd3d08d8da8e22449960829cd8d2729833e94420a9734e07fef8ca",
       "quantization": "Q4_K_M",
-      "conversion_record_sha256": "ef76dbc7fa2ece871ee02753d89628f8bbaf5683445beb288853866556bbdcf8",
+      "conversion_record_sha256": "8a3179625524a1db873be61a9b3e755faf275fb02dfe6bb02aa669a6a18eae7a",
       "provenance": "local-choice"
     },
     "chat_template": {
