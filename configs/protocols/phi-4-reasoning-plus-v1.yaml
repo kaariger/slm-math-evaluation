@@ -1,0 +1,141 @@
+{
+  "protocol_version": "phi-4-reasoning-plus-v1",
+  "role": "target",
+  "model": {
+    "adapter": {
+      "id": "phi4-reasoning",
+      "version": "1.0.0"
+    },
+    "artifact": {
+      "file": "phi-4-reasoning-plus-Q4_K_M.gguf",
+      "sha256": "a86624d6163ea5a4f448e3934771bf5bcf3dffc1da5f34fc2e117629db734f98",
+      "quantization": "Q4_K_M",
+      "conversion_record_sha256": "b2fd45332d47a89bc7eea094a230bb9864af2903d507683a29ac0c6f06bb5ae4",
+      "provenance": "local-choice"
+    },
+    "chat_template": {
+      "source": "embedded",
+      "sha256": "5a4c7c0b12bdbbc7110aebe80b15ac3d4dbabde85be466925dc2cf52d7698ceb"
+    }
+  },
+  "runtime": {
+    "build": "b10412",
+    "invocation": "keyed-run-scoped-server",
+    "model_alias": "phi-4-reasoning-plus",
+    "host": "127.0.0.1",
+    "port": "ephemeral",
+    "ui": false,
+    "context_size": 16384,
+    "threads": -1,
+    "threads_batch": -1,
+    "batch_size": 2048,
+    "ubatch_size": 512,
+    "gpu_layers": 99,
+    "flash_attention": true,
+    "cache_type_k": "f16",
+    "cache_type_v": "f16",
+    "load_mode": "mmap",
+    "context_shift": false,
+    "parallel_slots": 1,
+    "jinja": true,
+    "reasoning_budget": -1,
+    "reasoning_format": "none",
+    "provenance": "local-choice"
+  },
+  "prompt": {
+    "template": "{problem}\n\nPlease reason step by step, and put your final answer within \\boxed{}.",
+    "system_prompt": null,
+    "few_shot": 0,
+    "provenance": "local-choice"
+  },
+  "reasoning_mode": {
+    "value": "always_on",
+    "provenance": "vendor-template"
+  },
+  "sampling": {
+    "temperature": {
+      "value": 0.6,
+      "provenance": "local-choice"
+    },
+    "top_p": {
+      "value": 0.95,
+      "provenance": "local-choice"
+    },
+    "top_k": {
+      "value": 0,
+      "provenance": "local-choice"
+    },
+    "min_p": {
+      "value": 0,
+      "provenance": "local-choice"
+    },
+    "presence_penalty": {
+      "value": 0,
+      "provenance": "local-choice"
+    },
+    "repeat_penalty": {
+      "value": 1,
+      "provenance": "local-choice"
+    },
+    "max_output_tokens": {
+      "value": 14000,
+      "provenance": "local-choice"
+    },
+    "context_length": {
+      "value": 16384,
+      "provenance": "local-choice"
+    },
+    "stop": {
+      "value": [],
+      "provenance": "local-choice"
+    },
+    "seed_policy": {
+      "value": "seed = seed_base + sample_index",
+      "provenance": "local-choice"
+    }
+  },
+  "resources": {
+    "max_memory_gb": {
+      "value": 27,
+      "provenance": "local-choice"
+    },
+    "min_free_memory_gb": {
+      "value": 2,
+      "provenance": "local-choice"
+    },
+    "stuck_after_awake_s": {
+      "value": 300,
+      "provenance": "local-choice"
+    }
+  },
+  "extraction": {
+    "id": "boxed-last-v1",
+    "version": "1.0.0"
+  },
+  "scorers": {
+    "primary": {
+      "id": "prm800k-grader",
+      "pin": "7ecc794703b2877f63226f2477a49b34f9b25163"
+    },
+    "secondary": {
+      "id": "math-verify",
+      "pin": "0.8.0"
+    }
+  },
+  "dataset": {
+    "source": {
+      "url": "https://github.com/openai/prm800k",
+      "commit": "7ecc794703b2877f63226f2477a49b34f9b25163",
+      "files": [
+        {
+          "path": "prm800k/math_splits/test.jsonl",
+          "sha256": "35dc41080a3680858b27fa7e0533d2d547825316fc5dafe5d316f4ccc5a06132"
+        },
+        {
+          "path": "prm800k/math_splits/train.jsonl",
+          "sha256": "90d96daeac3fe343ebb1e22ce93dd99690f75983e957f88de42f87cffe1e8076"
+        }
+      ]
+    }
+  }
+}

@@ -9,14 +9,17 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
-from .data import DataError, read_json, write_json
+from .data import DataError, read_json, subset_ids, write_json
+from . import model_adapters
 from .evaluation import (EXTRACTOR_ID, EXTRACTOR_VERSION, PRIMARY_PIN,
-                         SECONDARY_PIN, extract_raw, score_primary, score_secondary)
+                         SECONDARY_PIN, extract_raw, extract_raw_with_state,
+                         score_primary, score_secondary)
 from .run_store import StoredRun, load_run, write_text
 
 
 BOOTSTRAP_SEED = 4242
 BOOTSTRAP_RESAMPLES = 2000
+THINKING_STATES = ("absent", "empty", "present", "unterminated")  # §8
 
 
 def _method_identities(run: StoredRun) -> tuple[dict[str, str], list[dict[str, str]]]:
@@ -40,8 +43,13 @@ def rescore(run_id: str) -> Path:
     run = load_run(run_id)
     extractor, scorers = _method_identities(run)
     records = []
+    adapter = (model_adapters.from_protocol(run.protocol)
+               if run.protocol.get("model", {}).get("adapter") is not None else None)
     for row in sorted(run.items, key=lambda item: (item["item_id"], item["sample_index"])):
-        _, extraction = extract_raw(row["raw_output"], row["truncated"])
+        if adapter is None:
+            _, extraction = extract_raw(row["raw_output"], row["truncated"])
+        else:
+            _, _, extraction = extract_raw_with_state(row["raw_output"], row["truncated"], adapter)
         answer = extraction["answer"]
         recomputed = {
             "primary": score_primary(answer, row["reference_answer"])["correct"],
@@ -150,6 +158,8 @@ def report(run_id: str, published: float | None = None, sensitivity_path: Path |
     if published is not None and (not math.isfinite(published) or not 0 <= published <= 1):
         raise DataError("published value must be a fraction in [0, 1]", 3)
     run = load_run(run_id)
+    if run.protocol.get("role", "target") == "fixture":
+        raise DataError("fixture runs cannot be reported as target results", 3)
     extractor, scorer_identities = _method_identities(run)
     sensitivity = read_json(sensitivity_path) if sensitivity_path else None
     if sensitivity is not None and (sensitivity.get("sensitivity_version") != "1"
@@ -163,6 +173,8 @@ def report(run_id: str, published: float | None = None, sensitivity_path: Path |
     tier = run.metadata["tier"]
     tier_ids = ([item["id"] for item in run.manifest["items"] if item["role"] == "test"]
                 if tier == "test" else run.manifest.get("tiers", {}).get(tier, []))
+    if run.metadata.get("subset_sha256") is not None:  # load_run checked the copy's hash.
+        tier_ids = subset_ids(run.subset, run.metadata["manifest_sha256"], tier, tier_ids)
     expected_count = len(tier_ids) * run.metadata["k"]
     counts = {
         "format_failures": sum(row["extraction"]["status"] == "no_answer" and not row["truncated"] for row in rows),
@@ -171,6 +183,33 @@ def report(run_id: str, published: float | None = None, sensitivity_path: Path |
         "thinking_rate": sum(bool(row["thinking_present"]) for row in rows) / count,
         "grader_disagreements": sum(row["verdicts"]["primary"] != row["verdicts"]["secondary"] for row in rows),
     }
+    # §7 counts added in v0.8. v0.7 runs keep their unchanged report (§4 compatibility).
+    new_protocol = run.protocol.get("model", {}).get("adapter") is not None
+    if new_protocol:
+        events = run.metadata.get("events", [])
+        # An exhausted pair is never written to items.jsonl, so it is neither a wrong
+        # answer nor part of any accuracy denominator; it is only counted here.
+        exhausted = {(event["detail"].get("item_id"), event["detail"].get("sample_index"))
+                     for event in events if event["type"] == "infra_retry"
+                     and event["detail"].get("exhausted") is True}
+        # The interrupted attempts' own states. `unknown` (a bound pair whose attempt
+        # returned nothing to classify) and `no_item` (an event naming no pair) are
+        # observability bins, not thinking states; all six bins sum to the count.
+        interrupted = [event for event in events if event["type"] == "interrupted"]
+        states = dict.fromkeys((*THINKING_STATES, "unknown", "no_item"), 0)
+        for event in interrupted:
+            detail = event.get("detail") or {}
+            if detail.get("item_id") is None or detail.get("sample_index") is None:
+                states["no_item"] += 1
+            elif detail.get("thinking_state") in THINKING_STATES:
+                states[detail["thinking_state"]] += 1
+            else:
+                states["unknown"] += 1
+        counts.update(
+            missing_final_answers=sum(row["extraction"]["status"] in ("no_answer", "truncated")
+                                      for row in rows),
+            infrastructure_failures=len(exhausted),
+            interruptions=len(interrupted), interruption_thinking_states=states)
     document: dict[str, Any] = {
         "report_version": "1", "run_id": run_id, "tier": run.metadata["tier"],
         "k": run.metadata["k"], "protocol_version": run.metadata["protocol_version"],
@@ -183,10 +222,27 @@ def report(run_id: str, published: float | None = None, sensitivity_path: Path |
         "extractor": extractor, "scorer_identities": scorer_identities,
         "protocol_provenance": _provenance(run.protocol),
         "deviations": run.protocol.get("deviations", []),
-        "interpretation": "Best-effort reproduction under a reconstructed public protocol; original protocol unknown.",
+        "interpretation": ("Evaluation under the study's stated settings, compared with the "
+                           "published figure; not a reproduction." if published is not None else
+                           "Evaluation under the study's stated settings; not a reproduction."),
     }
+    if new_protocol:
+        # Accuracy and intervals are over scored pairs; exhausted pairs are neither
+        # correct nor wrong. Planned pairs are the declared run's (or subset's).
+        document["completeness"].update(planned_pairs=expected_count, scored_pairs=count,
+                                        exhausted_pairs=len(exhausted))
+        document["subset_sha256"] = run.metadata.get("subset_sha256")
+    elif run.metadata.get("subset_sha256") is not None:
+        document["subset_sha256"] = run.metadata["subset_sha256"]  # A legacy subset run.
     if published is not None:
         document["comparison"] = _comparison_reading(published, primary, secondary, sensitivity)
+        if new_protocol:
+            # §7: V can be an accuracy over this item set only if V × planned pairs is
+            # whole, even when infrastructure failures leave fewer pairs scored. V is
+            # still shown, and still read, as a reference.
+            pairs = published * expected_count
+            document["comparison"]["not_whole_count"] = not math.isclose(
+                pairs, round(pairs), rel_tol=0, abs_tol=1e-9)
         low, high = primary["interval_95"]
         document["distance_from_published"] = primary["accuracy"] - published
         document["distance_interval_95"] = [low - published, high - published]
@@ -205,12 +261,28 @@ def report(run_id: str, published: float | None = None, sensitivity_path: Path |
              f"Format failures: {counts['format_failures']}; truncations: {counts['truncations']}; "
              f"fallback extractions: {counts['fallback_extractions']}; thinking rate: {counts['thinking_rate']:.6f}; "
              f"grader disagreements: {counts['grader_disagreements']}"]
+    if new_protocol:
+        states = counts["interruption_thinking_states"]
+        lines.extend(("", f"Missing final answers: {counts['missing_final_answers']}; "
+                      f"infrastructure failures (not scored): {counts['infrastructure_failures']}; "
+                      f"interruptions: {counts['interruptions']}",
+                      "", "Interrupted attempts by state: "
+                      + "; ".join(f"{name.replace('_', ' ')}: {value}" for name, value in states.items())))
+        if not document["completeness"]["complete"]:
+            lines.extend(("", f"INCOMPLETE: {count} of {expected_count} planned pairs scored "
+                          f"({len(exhausted)} exhausted infrastructure pairs). Accuracy is "
+                          "conditional on the scored pairs; this is not a completed evaluation."))
+    if document.get("subset_sha256") is not None:
+        lines.extend(("", f"Subset SHA-256: {document['subset_sha256']}"))
     if "comparison" in document:
         comparison = document["comparison"]
         lines.extend(("", f"Comparison reading: {comparison['reading']}",
                       f"Factors: {', '.join(comparison['factors']) or 'none'}",
                       f"Distance from published fraction: {document['distance_from_published']:.6f}",
                       f"Distance interval (95%): {document['distance_interval_95']}"))
+        if comparison.get("not_whole_count"):
+            lines.append(f"Published fraction {comparison['published']} × {expected_count} planned "
+                         "pairs is not a whole number (not_whole_count): shown as a reference only.")
     lines.extend(("", document["interpretation"]))
     lines.extend(("", "## Protocol provenance", "",
                   "| Field | Provenance |", "| --- | --- |"))
